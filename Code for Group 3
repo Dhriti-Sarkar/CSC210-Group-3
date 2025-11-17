@@ -1,0 +1,772 @@
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.*;
+
+
+public class Main {
+    private static final DateTimeFormatter DF = DateTimeFormatter.ISO_LOCAL_DATE;
+
+    // ---------------------------
+    // Patient model
+    // ---------------------------
+    static class Patient {
+        int id;
+        String name;
+        int age;
+        String gender;
+        String bloodType;
+        String disease;
+        String diseaseType;
+        String severityLevel; // CRITICAL/HIGH/MEDIUM/LOW/UNKNOWN
+        String doctorReferral;
+        LocalDate admissionDate;
+        LocalDate dischargeDate; // null if not discharged
+        List<String> treatmentHistory;
+
+        Patient next;
+        Patient prev;
+
+        Patient(int id, String name, int age, String gender, String bloodType,
+                String disease, String diseaseType, String severityLevel, String doctorReferral,
+                LocalDate admissionDate) {
+            this.id = id;
+            this.name = (name == null) ? "" : name.trim();
+            this.age = Math.max(0, age);
+            this.gender = (gender == null) ? "" : gender.trim();
+            this.bloodType = (bloodType == null) ? "" : bloodType.trim();
+            this.disease = (disease == null) ? "" : disease.trim();
+            this.diseaseType = (diseaseType == null) ? "" : diseaseType.trim();
+            this.severityLevel = normalizeSeverity(severityLevel);
+            this.doctorReferral = (doctorReferral == null) ? "" : doctorReferral.trim();
+            this.admissionDate = admissionDate;
+            this.dischargeDate = null;
+            this.treatmentHistory = new ArrayList<>();
+            this.next = null;
+            this.prev = null;
+        }
+
+        public static String normalizeSeverity(String s) {
+            if (s == null) return "UNKNOWN";
+            s = s.trim().toLowerCase(Locale.ROOT);
+            return switch (s) {
+                case "critical" -> "CRITICAL";
+                case "high" -> "HIGH";
+                case "medium" -> "MEDIUM";
+                case "low" -> "LOW";
+                default -> "UNKNOWN";
+            };
+        }
+
+        void addTreatmentNote(String note) {
+            if (note == null || note.isBlank()) return;
+            treatmentHistory.add(note.trim());
+        }
+
+        String treatmentHistoryString() {
+            if (treatmentHistory.isEmpty()) return "-";
+            return String.join(" | ", treatmentHistory);
+        }
+    }
+
+    // ---------------------------
+    // Date-based AVL (DateAVL)
+    // ---------------------------
+    static class DateAVL {
+        class Node {
+            LocalDate date;
+            List<Integer> patientIds;
+            Node left, right;
+            int height;
+            Node(LocalDate d, int id) {
+                date = d;
+                patientIds = new ArrayList<>();
+                patientIds.add(id);
+                height = 1;
+            }
+        }
+
+        private Node root = null;
+
+        private int h(Node n) { return n == null ? 0 : n.height; }
+        private int balance(Node n) { return n == null ? 0 : h(n.left) - h(n.right); }
+
+        private Node rotateRight(Node y) {
+            Node x = y.left;
+            Node T2 = x.right;
+            x.right = y;
+            y.left = T2;
+            y.height = Math.max(h(y.left), h(y.right)) + 1;
+            x.height = Math.max(h(x.left), h(x.right)) + 1;
+            return x;
+        }
+
+        private Node rotateLeft(Node x) {
+            Node y = x.right;
+            Node T2 = y.left;
+            y.left = x;
+            x.right = T2;
+            x.height = Math.max(h(x.left), h(x.right)) + 1;
+            y.height = Math.max(h(y.left), h(y.right)) + 1;
+            return y;
+        }
+
+        // BST insertion by date
+        private Node insert(Node node, LocalDate d, int id) {
+            if (node == null) return new Node(d, id);
+            if (d.isBefore(node.date)) node.left = insert(node.left, d, id);
+            else if (d.isAfter(node.date)) node.right = insert(node.right, d, id);
+            else {
+                node.patientIds.add(id);
+                return node;
+            }
+
+            node.height = Math.max(h(node.left), h(node.right)) + 1;
+            int b = balance(node);
+
+            if (b > 1 && d.isBefore(node.left.date)) return rotateRight(node); // LL
+            if (b < -1 && d.isAfter(node.right.date)) return rotateLeft(node); // RR
+            if (b > 1 && d.isAfter(node.left.date)) { // LR
+                node.left = rotateLeft(node.left);
+                return rotateRight(node);
+            }
+            if (b < -1 && d.isBefore(node.right.date)) { // RL
+                node.right = rotateRight(node.right);
+                return rotateLeft(node);
+            }
+            return node;
+        }
+
+        public void insert(LocalDate d, int id) {
+            if (d == null) return;
+            root = insert(root, d, id);
+        }
+
+        
+        public void remove(LocalDate d, int id) {
+            if (d == null) return;
+            root = removeId(root, d, id);
+        }
+
+        private Node removeId(Node node, LocalDate d, int id) {
+            if (node == null) return null;
+            if (d.isBefore(node.date)) node.left = removeId(node.left, d, id);
+            else if (d.isAfter(node.date)) node.right = removeId(node.right, d, id);
+            else {
+                node.patientIds.remove((Integer) id);
+                if (!node.patientIds.isEmpty()) return node;
+                if (node.left == null || node.right == null) {
+                    Node temp = (node.left != null) ? node.left : node.right;
+                    if (temp == null) {
+                        // no children
+                        node = null;
+                        return null;
+                    } else {
+                        node = temp;
+                    }
+                } else {
+                    
+                    Node succ = minValueNode(node.right);
+                    node.date = succ.date;
+                    node.patientIds = new ArrayList<>(succ.patientIds);
+                    node.right = deleteNode(node.right, succ.date);
+                }
+            }
+            if (node == null) return null;
+
+            node.height = Math.max(h(node.left), h(node.right)) + 1;
+            int b = balance(node);
+
+            if (b > 1 && balance(node.left) >= 0) return rotateRight(node);
+            if (b > 1 && balance(node.left) < 0) {
+                node.left = rotateLeft(node.left);
+                return rotateRight(node);
+            }
+            if (b < -1 && balance(node.right) <= 0) return rotateLeft(node);
+            if (b < -1 && balance(node.right) > 0) {
+                node.right = rotateRight(node.right);
+                return rotateLeft(node);
+            }
+            return node;
+        }
+
+        // delete node by date (used internally)
+        private Node deleteNode(Node rootNode, LocalDate d) {
+            if (rootNode == null) return null;
+            if (d.isBefore(rootNode.date)) rootNode.left = deleteNode(rootNode.left, d);
+            else if (d.isAfter(rootNode.date)) rootNode.right = deleteNode(rootNode.right, d);
+            else {
+                if (rootNode.left == null || rootNode.right == null) {
+                    Node temp = (rootNode.left != null) ? rootNode.left : rootNode.right;
+                    if (temp == null) {
+                        rootNode = null;
+                    } else rootNode = temp;
+                } else {
+                    Node temp = minValueNode(rootNode.right);
+                    rootNode.date = temp.date;
+                    rootNode.patientIds = new ArrayList<>(temp.patientIds);
+                    rootNode.right = deleteNode(rootNode.right, temp.date);
+                }
+            }
+            if (rootNode == null) return null;
+
+            rootNode.height = Math.max(h(rootNode.left), h(rootNode.right)) + 1;
+            int b = balance(rootNode);
+            if (b > 1 && balance(rootNode.left) >= 0) return rotateRight(rootNode);
+            if (b > 1 && balance(rootNode.left) < 0) {
+                rootNode.left = rotateLeft(rootNode.left);
+                return rotateRight(rootNode);
+            }
+            if (b < -1 && balance(rootNode.right) <= 0) return rotateLeft(rootNode);
+            if (b < -1 && balance(rootNode.right) > 0) {
+                rootNode.right = rotateRight(rootNode.right);
+                return rotateLeft(rootNode);
+            }
+            return rootNode;
+        }
+
+        private Node minValueNode(Node n) {
+            Node c = n;
+            while (c.left != null) c = c.left;
+            return c;
+        }
+
+        // inorder traversal to collect patient IDs (oldest -> newest)
+        private void inorder(Node n, List<Integer> out) {
+            if (n == null) return;
+            inorder(n.left, out);
+            out.addAll(n.patientIds);
+            inorder(n.right, out);
+        }
+
+        public List<Integer> getSortedIds() {
+            List<Integer> out = new ArrayList<>();
+            inorder(root, out);
+            return out;
+        }
+
+        // search exact date
+        public List<Integer> search(LocalDate d) {
+            Node n = root;
+            while (n != null) {
+                if (d.isBefore(n.date)) n = n.left;
+                else if (d.isAfter(n.date)) n = n.right;
+                else return new ArrayList<>(n.patientIds);
+            }
+            return Collections.emptyList();
+        }
+    }
+
+   
+    static class PatientHeap {
+        private final List<Integer> heap;
+        private final Map<Integer, Integer> indexMap; 
+        private final PatientList list;
+
+        PatientHeap(PatientList list) {
+            this.heap = new ArrayList<>();
+            this.indexMap = new HashMap<>();
+            this.list = list;
+        }
+
+        private int parent(int i) { return (i - 1) / 2; }
+        private int left(int i) { return 2 * i + 1; }
+        private int right(int i) { return 2 * i + 2; }
+
+        private int priorityOf(int patientId) {
+            Patient p = list.getPatientById(patientId);
+            if (p == null) return 0;
+            String s = (p.severityLevel == null) ? "" : p.severityLevel.trim().toUpperCase(Locale.ROOT);
+            return switch (s) {
+                case "CRITICAL" -> 4;
+                case "HIGH" -> 3;
+                case "MEDIUM" -> 2;
+                case "LOW" -> 1;
+                default -> 0;
+            };
+        }
+
+       
+        private int compare(int id1, int id2) {
+            int p1 = priorityOf(id1);
+            int p2 = priorityOf(id2);
+            if (p1 != p2) return Integer.compare(p1, p2);
+           
+            return Integer.compare(id2, id1) * -1; 
+        }
+
+        public boolean contains(int patientId) {
+            return indexMap.containsKey(patientId);
+        }
+
+        public void insert(int patientId) {
+            if (contains(patientId)) return;
+            heap.add(patientId);
+            int idx = heap.size() - 1;
+            indexMap.put(patientId, idx);
+            heapifyUp(idx);
+        }
+
+        private void swapIndices(int i, int j) {
+            int vi = heap.get(i), vj = heap.get(j);
+            heap.set(i, vj);
+            heap.set(j, vi);
+            indexMap.put(vj, i);
+            indexMap.put(vi, j);
+        }
+
+        private void heapifyUp(int i) {
+            while (i > 0 && compare(heap.get(i), heap.get(parent(i))) > 0) {
+                swapIndices(i, parent(i));
+                i = parent(i);
+            }
+        }
+
+        public int extractMax() {
+            if (heap.isEmpty()) return Integer.MIN_VALUE;
+            int max = heap.get(0);
+            int last = heap.remove(heap.size() - 1);
+            indexMap.remove(max);
+            if (!heap.isEmpty()) {
+                heap.set(0, last);
+                indexMap.put(last, 0);
+                heapifyDown(0);
+            }
+            return max;
+        }
+
+        private void heapifyDown(int i) {
+            int size = heap.size();
+            while (true) {
+                int l = left(i);
+                int r = right(i);
+                int best = i;
+                if (l < size && compare(heap.get(l), heap.get(best)) > 0) best = l;
+                if (r < size && compare(heap.get(r), heap.get(best)) > 0) best = r;
+                if (best != i) {
+                    swapIndices(i, best);
+                    i = best;
+                } else break;
+            }
+        }
+
+        public void remove(int patientId) {
+            Integer idxObj = indexMap.get(patientId);
+            if (idxObj == null) return;
+            int idx = idxObj;
+            int lastIdx = heap.size() - 1;
+            if (idx == lastIdx) {
+                indexMap.remove(patientId);
+                heap.remove(lastIdx);
+                return;
+            }
+            int lastVal = heap.get(lastIdx);
+            heap.set(idx, lastVal);
+            indexMap.put(lastVal, idx);
+            heap.remove(lastIdx);
+            indexMap.remove(patientId);
+            if (idx < heap.size()) {
+                heapifyDown(idx);
+                heapifyUp(idx);
+            }
+        }
+
+        public int[] getOrderedByPriority() {
+            
+            PriorityQueue<Integer> pq = new PriorityQueue<>((a, b) -> {
+                int p = priorityOf(b) - priorityOf(a); // want highest priority first
+                if (p != 0) return p;
+                return Integer.compare(a, b); // smaller id first
+            });
+            pq.addAll(heap);
+            int[] out = new int[pq.size()];
+            int i = 0;
+            while (!pq.isEmpty()) out[i++] = pq.poll();
+            return out;
+        }
+    }
+
+    // ---------------------------
+    // PatientList
+    // ---------------------------
+    static class PatientList {
+        Patient head, tail;
+        private PatientHeap heap = null;
+        private DateAVL dateAvl = null;
+        private final Map<Integer, Patient> patientMap = new HashMap<>();
+
+        public void setHeap(PatientHeap heap) { this.heap = heap; }
+        public void setDateAVL(DateAVL avl) { this.dateAvl = avl; }
+
+        public boolean insertPatient(Patient newPatient) {
+            if (newPatient == null) return false;
+            if (patientMap.containsKey(newPatient.id)) return false;
+
+            if (head == null) head = tail = newPatient;
+            else {
+                tail.next = newPatient;
+                newPatient.prev = tail;
+                tail = newPatient;
+            }
+
+            patientMap.put(newPatient.id, newPatient);
+            if (dateAvl != null) dateAvl.insert(newPatient.admissionDate, newPatient.id);
+            if (heap != null) heap.insert(newPatient.id);
+            return true;
+        }
+
+        public void displayPatients() {
+            if (head == null) {
+                System.out.println("\nNo patients in the record.\n");
+                return;
+            }
+            System.out.println("\n================= PATIENT RECORDS (Chronological insert order) =================");
+            System.out.printf("%-5s %-15s %-5s %-8s %-10s %-15s %-12s %-15s\n",
+                    "ID", "Name", "Age", "Gender", "Severity", "Disease", "Admit Date", "Status");
+            System.out.println("--------------------------------------------------------------------------------------------");
+            Patient cur = head;
+            while (cur != null) {
+                String status = (cur.dischargeDate == null) ? "Admitted" : "Discharged on " + cur.dischargeDate.format(DF);
+                System.out.printf("%-5d %-15s %-5d %-8s %-10s %-15s %-12s %-15s\n",
+                        cur.id, cur.name, cur.age, cur.gender, cur.severityLevel,
+                        cur.disease,
+                        (cur.admissionDate != null ? cur.admissionDate.format(DF) : "-"),
+                        status);
+                cur = cur.next;
+            }
+            System.out.println("--------------------------------------------------------------------------------------------\n");
+        }
+
+        public void searchPatient(int id) {
+            Patient p = patientMap.get(id);
+            if (p == null) {
+                System.out.println("\nPatient with ID " + id + " not found.\n");
+                return;
+            }
+            printPatientDetails(p);
+        }
+
+        public Patient getPatientById(int id) {
+            return patientMap.get(id);
+        }
+
+        public boolean exists(int id) {
+            return patientMap.containsKey(id);
+        }
+
+        // Update patient (menu-driven)
+        public boolean updatePatient(int id, Scanner sc) {
+            Patient p = patientMap.get(id);
+            if (p == null) {
+                System.out.println("\nPatient with ID " + id + " not found.\n");
+                return false;
+            }
+            while (true) {
+                try {
+                    System.out.println("\n--- Update Menu for Patient ID " + id + " ---");
+                    System.out.println("1. Name");
+                    System.out.println("2. Age");
+                    System.out.println("3. Disease");
+                    System.out.println("4. Severity Level");
+                    System.out.println("5. Add Treatment Note");
+                    System.out.println("6. Set Discharge Date (mark discharged)");
+                    System.out.println("0. Exit Update Menu");
+                    System.out.print("Enter choice: ");
+                    String line = sc.nextLine().trim();
+                    if (line.isEmpty()) continue;
+                    int ch = Integer.parseInt(line);
+                    switch (ch) {
+                        case 1 -> {
+                            System.out.print("Enter new name: ");
+                            p.name = sc.nextLine().trim();
+                        }
+                        case 2 -> {
+                            System.out.print("Enter new age: ");
+                            String ageLine = sc.nextLine().trim();
+                            try { p.age = Integer.parseInt(ageLine); }
+                            catch (NumberFormatException e) { System.out.println("Invalid age."); }
+                        }
+                        case 3 -> {
+                            System.out.print("Enter new disease: ");
+                            p.disease = sc.nextLine().trim();
+                        }
+                        case 4 -> {
+                            System.out.print("Enter new severity (Critical/High/Medium/Low): ");
+                            String old = p.severityLevel;
+                            p.severityLevel = Patient.normalizeSeverity(sc.nextLine());
+                            if (heap != null && !p.severityLevel.equals(old)) {
+                                
+                                if (heap.contains(p.id)) {
+                                    heap.remove(p.id);
+                                }
+                                heap.insert(p.id);
+                            }
+                        }
+                        case 5 -> {
+                            System.out.print("Enter treatment note: ");
+                            String note = sc.nextLine();
+                            if (!note.isBlank()) p.addTreatmentNote(note);
+                            else System.out.println("Empty note not added.");
+                        }
+                        case 6 -> {
+                            System.out.print("Enter discharge date (YYYY-MM-DD) or leave blank for today: ");
+                            String dateLine = sc.nextLine().trim();
+                            LocalDate d;
+                            if (dateLine.isBlank()) d = LocalDate.now();
+                            else {
+                                try { d = LocalDate.parse(dateLine, DF); }
+                                catch (DateTimeParseException ex) { System.out.println("Invalid date."); break; }
+                            }
+                            p.dischargeDate = d;
+                           
+                            if (p.prev != null) p.prev.next = p.next;
+                            if (p.next != null) p.next.prev = p.prev;
+                            if (p == head) head = p.next;
+                            if (p == tail) tail = p.prev;
+                            p.next = null;
+                            p.prev = null;
+                            
+                            if (heap != null && heap.contains(p.id)) heap.remove(p.id);
+                            if (dateAvl != null) dateAvl.remove(p.admissionDate, p.id);
+                            System.out.println("Patient marked as discharged on " + d);
+                        }
+                        case 0 -> {
+                            System.out.println("Exiting update menu.\n");
+                            return true;
+                        }
+                        default -> System.out.println("Invalid option.");
+                    }
+                } catch (Exception e) {
+                    System.out.println("Invalid input, try again.");
+                }
+            }
+        }
+
+        public boolean dischargePatient(int id) {
+            Patient p = patientMap.get(id);
+            if (p == null) {
+                System.out.println("\nPatient with ID " + id + " not found.\n");
+                return false;
+            }
+            if (p.dischargeDate == null) p.dischargeDate = LocalDate.now();
+            
+            if (p.prev != null) p.prev.next = p.next;
+            if (p.next != null) p.next.prev = p.prev;
+            if (p == head) head = p.next;
+            if (p == tail) tail = p.prev;
+            
+            p.next = null;
+            p.prev = null;
+            
+            if (heap != null && heap.contains(id)) heap.remove(id);
+            if (dateAvl != null) dateAvl.remove(p.admissionDate, id);
+            System.out.println("\nPatient " + id + " discharged successfully on " + p.dischargeDate + ".\n");
+            return true;
+        }
+
+        private void printPatientDetails(Patient p) {
+            System.out.println("--------------------------------------------------");
+            System.out.println("ID: " + p.id);
+            System.out.println("Name: " + p.name);
+            System.out.println("Age: " + p.age);
+            System.out.println("Gender: " + p.gender);
+            System.out.println("Blood Type: " + p.bloodType);
+            System.out.println("Disease: " + p.disease);
+            System.out.println("Disease Type: " + p.diseaseType);
+            System.out.println("Severity Level: " + p.severityLevel);
+            System.out.println("Doctor Referral: " + p.doctorReferral);
+            System.out.println("Admission Date: " + (p.admissionDate != null ? p.admissionDate.format(DF) : "-"));
+            System.out.println("Discharge Date: " + (p.dischargeDate != null ? p.dischargeDate.format(DF) : "-"));
+            System.out.println("Treatment History: " + p.treatmentHistoryString());
+            System.out.println("--------------------------------------------------\n");
+        }
+    }
+
+    // ---------------------------
+    // Main
+    // ---------------------------
+    public static void main(String[] args) {
+        Scanner sc = new Scanner(System.in);
+        PatientList list = new PatientList();
+        DateAVL dateAvl = new DateAVL();
+        PatientHeap heap = new PatientHeap(list);
+        list.setDateAVL(dateAvl);
+        list.setHeap(heap);
+
+        preloadPatients(list);
+
+        int choice = -1;
+        do {
+            System.out.println("\n===== HOSPITAL EMERGENCY ROOM SYSTEM =====");
+            System.out.println("1. Add Patient");
+            System.out.println("2. View All Patients (Chronological insert order)");
+            System.out.println("3. Search Patient (by ID)");
+            System.out.println("4. Update Patient Record");
+            System.out.println("5. Discharge Patient");
+            System.out.println("--- Triage & Reporting ---");
+            System.out.println("6. View Waiting Line (by Priority)");
+            System.out.println("7. View Patients by Admission Date (Sorted)");
+            System.out.println("8. Search Patients by Admission Date");
+            System.out.println("0. Exit");
+            System.out.print("Enter your choice: ");
+
+            String in = sc.nextLine().trim();
+            if (in.isEmpty()) continue;
+            try {
+                choice = Integer.parseInt(in);
+                switch (choice) {
+                    case 1 -> addPatientInput(list, sc);
+                    case 2 -> list.displayPatients();
+                    case 3 -> searchPatientInput(list, sc);
+                    case 4 -> updatePatientInput(list, sc);
+                    case 5 -> dischargePatientInput(list, sc);
+                    case 6 -> displayWaitingLine(list, heap);
+                    case 7 -> showSortedByDate(list, dateAvl);
+                    case 8 -> searchByDateInput(list, dateAvl, sc);
+                    case 0 -> System.out.println("Exiting. Goodbye!");
+                    default -> System.out.println("Invalid selection.");
+                }
+            } catch (NumberFormatException e) {
+                System.out.println("Invalid input. Please enter a number.");
+            }
+        } while (choice != 0);
+        sc.close();
+    }
+
+    private static void preloadPatients(PatientList list) {
+        tryAdd(list, new Patient(1, "John", 30, "Male", "O+", "Flu", "Viral", "High", "Dr.Smith", LocalDate.parse("2025-09-15", DF)), "Admitted");
+        tryAdd(list, new Patient(2, "Alice", 45, "Female", "A-", "Cancer", "Chronic", "Medium", "Dr.Brown", LocalDate.parse("2025-09-10", DF)), "Chemotherapy");
+        tryAdd(list, new Patient(3, "Bob", 28, "Male", "B+", "Fracture", "Injury", "Low", "Dr.White", LocalDate.parse("2025-09-12", DF)), "X-ray");
+        tryAdd(list, new Patient(4, "Clara", 50, "Female", "AB+", "Diabetes", "Chronic", "Medium", "Dr.Green", LocalDate.parse("2025-09-14", DF)), "Monitoring");
+        tryAdd(list, new Patient(5, "David", 60, "Male", "O-", "Heart Attack", "Cardiac", "Critical", "Dr.Gray", LocalDate.parse("2025-09-15", DF)), "ICU Admit");
+        tryAdd(list, new Patient(6, "Eva", 22, "Female", "B-", "Asthma", "Chronic", "Low", "Dr.Lee", LocalDate.parse("2025-09-11", DF)), "Follow-up");
+        tryAdd(list, new Patient(7, "Frank", 35, "Male", "A+", "Covid", "Viral", "High", "Dr.Black", LocalDate.parse("2025-09-10", DF)), "Isolation Ward");
+    }
+
+    private static void tryAdd(PatientList list, Patient p, String note) {
+        boolean ok = list.insertPatient(p);
+        if (ok && note != null && !note.isBlank()) p.addTreatmentNote(note);
+        if (!ok) System.out.println("Warning: could not preload patient " + p.id + " (duplicate?)");
+    }
+
+    // Add patient input 
+    private static void addPatientInput(PatientList list, Scanner sc) {
+        try {
+            System.out.print("Enter patient ID: ");
+            int id = Integer.parseInt(sc.nextLine().trim());
+            if (list.exists(id)) { System.out.println("ID already exists."); return; }
+
+            System.out.print("Enter patient name: ");
+            String name = sc.nextLine().trim();
+            if (name.isEmpty()) { System.out.println("Name required."); return; }
+
+            System.out.print("Enter age: ");
+            int age = Integer.parseInt(sc.nextLine().trim());
+            if (age < 0) { System.out.println("Invalid age."); return; }
+
+            System.out.print("Enter gender (optional): ");
+            String gender = sc.nextLine().trim();
+
+            System.out.print("Enter blood type (optional): ");
+            String blood = sc.nextLine().trim();
+
+            System.out.print("Enter disease: ");
+            String disease = sc.nextLine().trim();
+
+            System.out.print("Enter disease type: ");
+            String diseaseType = sc.nextLine().trim();
+
+            System.out.print("Enter severity (Critical/High/Medium/Low): ");
+            String severity = sc.nextLine().trim();
+
+            System.out.print("Enter attending doctor: ");
+            String doctor = sc.nextLine().trim();
+
+            System.out.print("Enter admission date (YYYY-MM-DD): ");
+            LocalDate admission = LocalDate.parse(sc.nextLine().trim(), DF);
+
+            Patient p = new Patient(id, name, age, gender, blood, disease, diseaseType, severity, doctor, admission);
+            boolean added = list.insertPatient(p);
+            if (added) System.out.println("Patient added successfully.");
+            else System.out.println("Failed to add patient (duplicate?).");
+        } catch (NumberFormatException nfe) {
+            System.out.println("Invalid numeric input. Aborting.");
+        } catch (DateTimeParseException dtpe) {
+            System.out.println("Invalid date format. Aborting.");
+        } catch (Exception ex) {
+            System.out.println("Error adding patient.");
+        }
+    }
+
+    private static void searchPatientInput(PatientList list, Scanner sc) {
+        try {
+            System.out.print("Enter patient ID to search: ");
+            int id = Integer.parseInt(sc.nextLine().trim());
+            list.searchPatient(id);
+        } catch (NumberFormatException nfe) { System.out.println("Invalid ID."); }
+    }
+
+    private static void updatePatientInput(PatientList list, Scanner sc) {
+        try {
+            System.out.print("Enter patient ID to update: ");
+            int id = Integer.parseInt(sc.nextLine().trim());
+            list.updatePatient(id, sc);
+        } catch (NumberFormatException nfe) { System.out.println("Invalid ID."); }
+    }
+
+    private static void dischargePatientInput(PatientList list, Scanner sc) {
+        try {
+            System.out.print("Enter patient ID to discharge: ");
+            int id = Integer.parseInt(sc.nextLine().trim());
+            list.dischargePatient(id);
+        } catch (NumberFormatException nfe) { System.out.println("Invalid ID."); }
+    }
+
+    private static void displayWaitingLine(PatientList list, PatientHeap heap) {
+        int[] ordered = heap.getOrderedByPriority();
+        if (ordered.length == 0) {
+            System.out.println("Waiting line is empty.");
+            return;
+        }
+        System.out.println("\n===== WAITING LINE (Highest → Lowest Priority) =====");
+        System.out.printf("%-5s %-20s %-10s\n", "ID", "Name", "Severity");
+        System.out.println("----------------------------------------");
+        for (int id : ordered) {
+            Patient p = list.getPatientById(id);
+            if (p != null) System.out.printf("%-5d %-20s %-10s\n", p.id, p.name, p.severityLevel);
+        }
+        System.out.println("----------------------------------------\n");
+    }
+
+    private static void showSortedByDate(PatientList list, DateAVL avl) {
+        List<Integer> ids = avl.getSortedIds();
+        System.out.println("\n--- Patients Sorted by Admission Date (Oldest First) ---");
+        System.out.printf("%-5s %-20s %-12s\n", "ID", "Name", "Admit Date");
+        System.out.println("----------------------------------------");
+        for (int id : ids) {
+            Patient p = list.getPatientById(id);
+            if (p != null) System.out.printf("%-5d %-20s %-12s\n", p.id, p.name, p.admissionDate.format(DF));
+        }
+        System.out.println("----------------------------------------\n");
+    }
+
+    private static void searchByDateInput(PatientList list, DateAVL avl, Scanner sc) {
+        try {
+            System.out.print("Enter date (YYYY-MM-DD): ");
+            LocalDate d = LocalDate.parse(sc.nextLine().trim(), DF);
+            List<Integer> ids = avl.search(d);
+            if (ids.isEmpty()) {
+                System.out.println("No patients found for date " + d);
+                return;
+            }
+            System.out.println("\n--- Patients Admitted on " + d + " ---");
+            System.out.printf("%-5s %-20s\n", "ID", "Name");
+            System.out.println("--------------------------------");
+            for (int id : ids) {
+                Patient p = list.getPatientById(id);
+                if (p != null) System.out.printf("%-5d %-20s\n", p.id, p.name);
+            }
+            System.out.println("--------------------------------\n");
+        } catch (DateTimeParseException dtpe) { System.out.println("Invalid date format."); }
+    }
+}
